@@ -39,16 +39,135 @@
             #info { font-size: 10px; top: 10px; left: 10px; }
             #controls { font-size: 9px; }
         }
+        #star-form {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: min(340px, 86vw);
+            box-sizing: border-box;
+            background: rgba(8, 14, 30, 0.92);
+            border: 1px solid rgba(255, 200, 100, 0.35);
+            border-radius: 14px;
+            padding: 20px 22px;
+            color: #f3e7d0;
+            font-size: 14px;
+            z-index: 20;
+            box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(8px);
+        }
+        #star-form.hidden, #readout.hidden {
+            display: none;
+        }
+        #star-form h2 {
+            margin: 0 0 6px;
+            font-size: 17px;
+            font-weight: 600;
+            color: #ffd79a;
+        }
+        #star-form .hint {
+            margin: 0 0 14px;
+            font-size: 12px;
+            line-height: 1.5;
+            color: #a9b4c6;
+        }
+        #star-form label {
+            display: block;
+            margin: 10px 0 4px;
+            font-size: 12px;
+            color: #cdbfa5;
+        }
+        #star-form .optional {
+            color: #79859a;
+        }
+        #star-form input,
+        #star-form textarea {
+            width: 100%;
+            box-sizing: border-box;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 8px;
+            padding: 8px 10px;
+            color: #f3e7d0;
+            font-size: 14px;
+            font-family: inherit;
+            outline: none;
+        }
+        #star-form input:focus,
+        #star-form textarea:focus {
+            border-color: rgba(255, 200, 100, 0.7);
+        }
+        #star-form textarea {
+            resize: none;
+        }
+        #star-form .row {
+            display: flex;
+            gap: 10px;
+            margin-top: 16px;
+        }
+        #star-form button {
+            flex: 1;
+            padding: 9px 0;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            background: transparent;
+            color: #cdbfa5;
+            font-size: 13px;
+            font-family: inherit;
+            cursor: pointer;
+        }
+        #star-form button.primary {
+            background: linear-gradient(180deg, #ffb457, #e58a2b);
+            border-color: transparent;
+            color: #2a1a06;
+            font-weight: 600;
+        }
+        #star-form button.primary:hover {
+            filter: brightness(1.08);
+        }
+        #readout {
+            position: fixed;
+            right: 20px;
+            bottom: 20px;
+            max-width: min(320px, 80vw);
+            background: rgba(8, 14, 30, 0.9);
+            border: 1px solid rgba(255, 200, 100, 0.3);
+            border-radius: 10px;
+            padding: 10px 14px;
+            color: #ffdd99;
+            font-size: 13px;
+            line-height: 1.5;
+            z-index: 15;
+            backdrop-filter: blur(6px);
+            pointer-events: none;
+        }
     </style>
 </head>
 <body>
     <div id="info">
         ✨ 毕业星系 ✨<br>
-        点击画面任意位置 → 添加一颗属于你的星星
+        点空白处 → 留下一颗属于你的星星
     </div>
     <div id="controls">
-        🖱️ 鼠标拖拽旋转视角 | 滚动缩放 | 点击添加星星
+        🖱️ 拖拽旋转 | 滚动缩放 | 点空白处留星 | 点已有的星读留言
     </div>
+
+    <!-- 留星弹窗 -->
+    <div id="star-form" class="hidden">
+        <h2>留下一颗星</h2>
+        <p class="hint">你的名字会挂在星星上，一直绕着中间那颗恒星转下去。</p>
+        <label for="star-name">名字</label>
+        <input id="star-name" type="text" maxlength="20" autocomplete="off" placeholder="写下你的名字">
+        <label for="star-message">留言<span class="optional">（可以不填）</span></label>
+        <textarea id="star-message" maxlength="80" rows="3" placeholder="想留一句话吗"></textarea>
+        <div class="row">
+            <button id="star-cancel" type="button">先不写</button>
+            <button id="star-create" type="button" class="primary">点亮这颗星</button>
+        </div>
+    </div>
+
+    <!-- 读留言的小窗 -->
+    <div id="readout" class="hidden"></div>
 
     <!-- 使用 CDN 引入 Three.js 核心库和扩展 -->
     <script type="importmap">
@@ -136,10 +255,11 @@
         const sunGlow = new THREE.Mesh(glowGeometry, glowMaterial);
         scene.add(sunGlow);
         
-        // --- 存储用户添加的星星（物体+标签+运动数据）---
+        // --- 学生留下的星星：写进浏览器本地存储，刷新不丢 ---
         let userStars = [];
+        const STORAGE_KEY = 'graduation-galaxy-v1';
         
-        // --- 辅助：随机生成名字（英文+数字，简单版）---
+        // --- 辅助：随机生成名字（星空词 + 数字）---
         function randomName() {
             const prefixes = ["星", "辰", "宇", "宙", "光", "尘", "梦", "幻", "云", "风", "霜", "雨", "雪", "雷", "电"];
             const suffixes = ["子", "儿", "者", "士", "客", "主", "灵", "韵", "迹", "影", "芒", "耀", "辉", "烁"];
@@ -150,46 +270,33 @@
         
         // --- 随机颜色（暖色系为主，更美观）---
         function randomStarColor() {
-            // 偏向暖色：橙、黄、淡红、淡金
             const r = 200 + Math.random() * 55;
             const g = 150 + Math.random() * 105;
             const b = 80 + Math.random() * 80;
-            return new THREE.Color(r/255, g/255, b/255);
+            return '#' + new THREE.Color(r / 255, g / 255, b / 255).getHexString();
         }
         
-        // --- 添加一颗新星星（用户点击时调用）---
-        function addStarAtPosition(x, z) {
-            // 轨道半径：距离中心的平面距离
-            const radius = Math.sqrt(x*x + z*z);
-            // 如果半径太小（靠近中心），就推到外围一点
-            const finalRadius = Math.max(radius, 1.2);
-            // 计算当前角度
-            let angle = Math.atan2(z, x);
+        // --- 建一颗星：球体 + 名字标签 + 公转数据 ---
+        function createStar(options) {
+            const radius = Math.max(Math.sqrt(options.x * options.x + options.z * options.z), 1.2); // 太靠近中心就往外套一点
+            const angle = Math.atan2(options.z, options.x);
+            const color = new THREE.Color(options.color);
             
-            // 随机大小 (0.15 ~ 0.45)
-            const size = 0.18 + Math.random() * 0.3;
-            // 随机公转速度 (0.003 ~ 0.02)
-            const speed = 0.003 + Math.random() * 0.012;
-            // 随机颜色
-            const color = randomStarColor();
-            
-            // 创建星星几何体 (小球体)
-            const geometry = new THREE.SphereGeometry(size, 24, 24);
+            const geometry = new THREE.SphereGeometry(options.size, 24, 24);
             const material = new THREE.MeshStandardMaterial({
                 color: color,
                 emissive: color,
-                emissiveIntensity: 0.3 + Math.random() * 0.4,
+                emissiveIntensity: options.emissive,
                 metalness: 0.1,
                 roughness: 0.4
             });
             const starMesh = new THREE.Mesh(geometry, material);
-            starMesh.position.set(x, 0, z);
+            starMesh.position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
             scene.add(starMesh);
             
-            // 创建 CSS2D 文字标签
-            const starName = randomName();
+            // CSS2D 名字标签
             const div = document.createElement('div');
-            div.textContent = starName;
+            div.textContent = options.name;
             div.style.color = '#ffdd99';
             div.style.fontSize = '14px';
             div.style.fontWeight = 'bold';
@@ -203,56 +310,206 @@
             div.style.backdropFilter = 'blur(4px)';
             
             const label = new CSS2DObject(div);
-            label.position.set(0, size + 0.15, 0); // 在星星上方
+            label.position.set(0, options.size + 0.15, 0); // 在星星上方
             starMesh.add(label);
             
-            // 存储星星的数据，用于动画更新
-            userStars.push({
+            const star = {
                 mesh: starMesh,
                 label: label,
-                radius: finalRadius,
+                radius: radius,
                 angle: angle,
-                speed: speed,
-                size: size,
-                color: color
-            });
-            
-            // 控制台输出，方便调试
-            console.log(`✨ 添加了星星: ${starName} | 半径: ${finalRadius.toFixed(2)} | 速度: ${speed.toFixed(4)}`);
+                speed: options.speed,
+                size: options.size,
+                color: options.color,
+                name: options.name,
+                message: options.message || '',
+                saved: options.saved === true
+            };
+            starMesh.userData.star = star;
+            userStars.push(star);
+            return star;
         }
         
-        // --- 在随机螺旋轨道上添加星星（用于预置一些基础星星，让场景一开始不空旷）---
-        function addInitialStars(count) {
-            for (let i = 0; i < count; i++) {
-                // 使用螺旋分布：半径随角度增加
-                const angle = Math.random() * Math.PI * 2;
-                const radius = 1.5 + Math.pow(Math.random(), 1.5) * 5.5; // 让星星更多分布在外围
-                const x = Math.cos(angle) * radius;
-                const z = Math.sin(angle) * radius;
-                addStarAtPosition(x, z);
+        // --- 背景星：随机生成，不存盘 ---
+        function addRandomStarAtPosition(x, z) {
+            return createStar({
+                x: x,
+                z: z,
+                name: randomName(),
+                message: '',
+                size: 0.18 + Math.random() * 0.3,
+                speed: 0.003 + Math.random() * 0.012,
+                color: randomStarColor(),
+                emissive: 0.3 + Math.random() * 0.4,
+                saved: false
+            });
+        }
+        
+        // --- 学生留下的星：存盘 ---
+        function addStudentStar(x, z, name, message) {
+            const star = createStar({
+                x: x,
+                z: z,
+                name: name,
+                message: message,
+                size: 0.26 + Math.random() * 0.18,
+                speed: 0.003 + Math.random() * 0.012,
+                color: randomStarColor(),
+                emissive: 0.5 + Math.random() * 0.4,
+                saved: true
+            });
+            saveStars();
+            console.log(`✨ 留下了星星: ${star.name}`);
+            return star;
+        }
+        
+        // --- 存盘 / 读盘 ---
+        function saveStars() {
+            const payload = userStars.filter(star => star.saved).map(star => ({
+                name: star.name,
+                message: star.message,
+                angle: star.angle,
+                radius: star.radius,
+                speed: star.speed,
+                size: star.size,
+                color: star.color
+            }));
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+            } catch (error) {
+                console.warn('保存星星失败：浏览器不让写本地存储。', error);
             }
         }
         
-        // --- 处理点击事件：获取鼠标在3D空间中的位置，并添加星星---
+        function restoreStars() {
+            let saved = [];
+            try {
+                saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+            } catch (error) {
+                console.warn('读不回之前留下的星星。', error);
+                return;
+            }
+            for (const item of saved) {
+                createStar({
+                    x: Math.cos(item.angle) * item.radius,
+                    z: Math.sin(item.angle) * item.radius,
+                    name: item.name,
+                    message: item.message,
+                    size: item.size,
+                    speed: item.speed,
+                    color: item.color,
+                    emissive: 0.6,
+                    saved: true
+                });
+            }
+        }
+        
+        // --- 在随机螺旋轨道上撒背景星，让场景一开始不空旷 ---
+        function addInitialStars(count) {
+            for (let i = 0; i < count; i++) {
+                // 半径随角度增加，越靠外围越多
+                const angle = Math.random() * Math.PI * 2;
+                const radius = 1.5 + Math.pow(Math.random(), 1.5) * 5.5;
+                addRandomStarAtPosition(Math.cos(angle) * radius, Math.sin(angle) * radius);
+            }
+        }
+        
+        // --- 留星弹窗 ---
+        const formEl = document.getElementById('star-form');
+        const nameInput = document.getElementById('star-name');
+        const messageInput = document.getElementById('star-message');
+        const readoutEl = document.getElementById('readout');
+        let formOpen = false;
+        let pendingPosition = null;
+        let readoutTimer = null;
+        
+        function openForm(x, z) {
+            pendingPosition = { x: x, z: z };
+            formOpen = true;
+            nameInput.value = '';
+            messageInput.value = '';
+            formEl.classList.remove('hidden');
+            nameInput.focus();
+        }
+        
+        function closeForm() {
+            formOpen = false;
+            pendingPosition = null;
+            formEl.classList.add('hidden');
+        }
+        
+        function submitForm() {
+            if (!pendingPosition) return;
+            const name = nameInput.value.trim() || randomName(); // 没填名字就随机给一个，别卡住
+            const message = messageInput.value.trim().slice(0, 80);
+            addStudentStar(pendingPosition.x, pendingPosition.z, name, message);
+            closeForm();
+        }
+        
+        document.getElementById('star-create').addEventListener('click', submitForm);
+        document.getElementById('star-cancel').addEventListener('click', closeForm);
+        formEl.addEventListener('click', (event) => event.stopPropagation()); // 点弹窗不算点画面，别再长一颗星
+        document.addEventListener('keydown', (event) => {
+            if (!formOpen) return;
+            if (event.key === 'Escape') closeForm();
+            if (event.key === 'Enter' && event.target === nameInput) {
+                event.preventDefault();
+                messageInput.focus();
+            }
+        });
+        
+        // --- 读一颗星的留言 ---
+        function showReadout(star) {
+            readoutEl.textContent = star.message
+                ? `${star.name}：${star.message}`
+                : `${star.name} 没有留下留言。`;
+            readoutEl.classList.remove('hidden');
+            clearTimeout(readoutTimer);
+            readoutTimer = setTimeout(() => readoutEl.classList.add('hidden'), 6000);
+        }
+        
+        // --- 处理点击：点到已有的星就读留言，点空白处就留一颗新星 ---
         const raycaster = new THREE.Raycaster();
         const planeZ = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0); // 平面 Y=0，用于计算交点
+        let pointerDownAt = null;
+        
+        window.addEventListener('mousedown', (event) => {
+            pointerDownAt = { x: event.clientX, y: event.clientY };
+        });
         
         window.addEventListener('click', (event) => {
-            // 计算鼠标位置归一化坐标 (-1 到 +1)
+            if (formOpen) return;
+            
+            // 按住拖动是转视角，不算点击，别误触弹窗
+            if (pointerDownAt) {
+                const moved = Math.hypot(event.clientX - pointerDownAt.x, event.clientY - pointerDownAt.y);
+                if (moved > 6) return;
+            }
+            
+            // 鼠标位置归一化坐标 (-1 到 +1)
             const mouse = new THREE.Vector2();
             mouse.x = (event.clientX / renderer.domElement.clientWidth) * 2 - 1;
             mouse.y = -(event.clientY / renderer.domElement.clientHeight) * 2 + 1;
-            
             raycaster.setFromCamera(mouse, camera);
-            // 计算射线与平面 Y=0 的交点
+            
+            // 点到已有的星 → 读它留下的留言
+            const hits = raycaster.intersectObjects(userStars.map(star => star.mesh), false);
+            if (hits.length > 0) {
+                showReadout(hits[0].object.userData.star);
+                return;
+            }
+            
+            // 点到空白处 → 算落点，准备留一颗新星
+            let x = (Math.random() - 0.5) * 6;
+            let z = (Math.random() - 0.5) * 6;
             const targetPoint = new THREE.Vector3();
             if (raycaster.ray.intersectPlane(planeZ, targetPoint)) {
+                x = targetPoint.x;
+                z = targetPoint.z;
                 // 限制距离，不要太远也不要太近
-                let x = targetPoint.x;
-                let z = targetPoint.z;
                 const maxDist = 8.5;
                 const minDist = 0.8;
-                let dist = Math.sqrt(x*x + z*z);
+                const dist = Math.sqrt(x * x + z * z) || 1;
                 if (dist > maxDist) {
                     x = x / dist * maxDist;
                     z = z / dist * maxDist;
@@ -260,11 +517,8 @@
                     x = x / dist * minDist;
                     z = z / dist * minDist;
                 }
-                addStarAtPosition(x, z);
-            } else {
-                // 如果射线没打到平面（几乎不可能），就放在一个默认位置
-                addStarAtPosition( (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6 );
             }
+            openForm(x, z);
         });
         
         // --- 添加一些背景粒子（星空效果）---
@@ -300,6 +554,7 @@
         scene.add(dustRing);
         
         // --- 初始化：添加一些初始星星，让星系不空旷---
+        restoreStars(); // 先把之前留下的星星摆回去
         addInitialStars(80);
         
         // --- 简单动画变量（用于旋转背景星尘，增强动感）---
