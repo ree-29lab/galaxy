@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>毕业星系 · 可添加星星的3D星系</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Microsoft YaHei', sans-serif;
+        }
+        #info {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            background: rgba(0,0,0,0.7);
+            padding: 12px 20px;
+            border-radius: 8px;
+            pointer-events: none;
+            z-index: 10;
+            backdrop-filter: blur(5px);
+            font-size: 14px;
+        }
+        #controls {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: white;
+            background: rgba(0,0,0,0.6);
+            padding: 8px 15px;
+            border-radius: 8px;
+            font-size: 12px;
+            pointer-events: none;
+            font-family: monospace;
+        }
+        @media (max-width: 600px) {
+            #info { font-size: 10px; top: 10px; left: 10px; }
+            #controls { font-size: 9px; }
+        }
+    </style>
+</head>
+<body>
+    <div id="info">
+        ✨ 毕业星系 ✨<br>
+        点击画面任意位置 → 添加一颗属于你的星星
+    </div>
+    <div id="controls">
+        🖱️ 鼠标拖拽旋转视角 | 滚动缩放 | 点击添加星星
+    </div>
+
+    <!-- 使用 CDN 引入 Three.js 核心库和扩展 -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.128.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.128.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+        // --- 初始化场景、相机、渲染器 ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x050b1a); // 深邃星空蓝黑
+        scene.fog = new THREE.FogExp2(0x050b1a, 0.003); // 雾效，增强深邃感
+
+        // 透视相机 (视角, 宽高比, 近平面, 远平面)
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(8, 5, 12);
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true; // 开启阴影映射
+        document.body.appendChild(renderer.domElement);
+
+        // CSS2渲染文字标签
+        const labelRenderer = new CSS2DRenderer();
+        labelRenderer.setSize(window.innerWidth, window.innerHeight);
+        labelRenderer.domElement.style.position = 'absolute';
+        labelRenderer.domElement.style.top = '0px';
+        labelRenderer.domElement.style.left = '0px';
+        labelRenderer.domElement.style.pointerEvents = 'none';
+        document.body.appendChild(labelRenderer.domElement);
+
+        // --- 轨道控制，允许用户交互 ---
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;      // 惯性效果
+        controls.dampingFactor = 0.05;
+        controls.autoRotate = false;
+        controls.enableZoom = true;
+        controls.enablePan = true;
+        controls.zoomSpeed = 1.2;
+        controls.rotateSpeed = 1.0;
+        controls.target.set(0, 0, 0);
+
+        // --- 添加一些环境光和点光源，让星星有立体感 ---
+        const ambientLight = new THREE.AmbientLight(0x222222);
+        scene.add(ambientLight);
+        
+        const pointLight = new THREE.PointLight(0xffffff, 1);
+        pointLight.position.set(2, 3, 4);
+        scene.add(pointLight);
+        
+        // 添加一个中心光源模拟星系核心
+        const coreLight = new THREE.PointLight(0xffaa66, 1.5, 20);
+        coreLight.position.set(0, 0, 0);
+        scene.add(coreLight);
+
+        // --- 创建中心恒星（太阳）---
+        const sunGeometry = new THREE.SphereGeometry(0.8, 64, 64);
+        const sunMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffaa66,
+            emissive: 0xff4411,
+            emissiveIntensity: 0.6,
+            metalness: 0.1,
+            roughness: 0.3
+        });
+        const sunMesh = new THREE.Mesh(sunGeometry, sunMaterial);
+        scene.add(sunMesh);
+        
+        // 给太阳加一个光晕效果（小粒子圈）
+        const glowGeometry = new THREE.SphereGeometry(0.95, 32, 32);
+        const glowMaterial = new THREE.MeshBasicMaterial({
+            color: 0xff8844,
+            transparent: true,
+            opacity: 0.15,
+            side: THREE.BackSide
+        });
+        const sunGlow = new THREE.Mesh(glowGeometry, glowMaterial);
+        scene.add(sunGlow);
+        
+        // --- 存储用户添加的星星（物体+标签+运动数据）---
+        let userStars = [];
+        
+        // --- 辅助：随机生成名字（英文+数字，简单版）---
+        function randomName() {
+            const prefixes = ["星", "辰", "宇", "宙", "光", "尘", "梦", "幻", "云", "风", "霜", "雨", "雪", "雷", "电"];
+            const suffixes = ["子", "儿", "者", "士", "客", "主", "灵", "韵", "迹", "影", "芒", "耀", "辉", "烁"];
+            const p = prefixes[Math.floor(Math.random() * prefixes.length)];
+            const s = suffixes[Math.floor(Math.random() * suffixes.length)];
+            return p + s + Math.floor(Math.random() * 100);
+        }
+        
+        // --- 随机颜色（暖色系为主，更美观）---
+        function randomStarColor() {
+            // 偏向暖色：橙、黄、淡红、淡金
+            const r = 200 + Math.random() * 55;
+            const g = 150 + Math.random() * 105;
+            const b = 80 + Math.random() * 80;
+            return new THREE.Color(r/255, g/255, b/255);
+        }
+        
+        // --- 添加一颗新星星（用户点击时调用）---
+        function addStarAtPosition(x, z) {
+            // 轨道半径：距离中心的平面距离
+            const radius = Math.sqrt(x*x + z*z);
+            // 如果半径太小（靠近中心），就推到外围一点
+            const finalRadius = Math.max(radius, 1.2);
+            // 计算当前角度
+            let angle = Math.atan2(z, x);
+            
+            // 随机大小 (0.15 ~ 0.45)
+            const size = 0.18 + Math.random() * 0.3;
+            // 随机公转速度 (0.003 ~ 0.02)
+            const speed = 0.003 + Math.random() * 0.012;
+            // 随机颜色
+            const color = randomStarColor();
+            
+            // 创建星星几何体 (小球体)
+            const geometry = new THREE.SphereGeometry(size, 24, 24);
+            const material = new THREE.MeshStandardMaterial({
+                color: color,
+                emissive: color,
+                emissiveIntensity: 0.3 + Math.random() * 0.4,
+                metalness: 0.1,
+                roughness: 0.4
+            });
+            const starMesh = new THREE.Mesh(geometry, material);
+            starMesh.position.set(x, 0, z);
+            scene.add(starMesh);
+            
+            // 创建 CSS2D 文字标签
+            const starName = randomName();
+            const div = document.createElement('div');
+            div.textContent = starName;
+            div.style.color = '#ffdd99';
+            div.style.fontSize = '14px';
+            div.style.fontWeight = 'bold';
+            div.style.textShadow = '0 0 5px rgba(0,0,0,0.8)';
+            div.style.background = 'rgba(0,0,0,0.5)';
+            div.style.padding = '2px 6px';
+            div.style.borderRadius = '12px';
+            div.style.border = '1px solid rgba(255,200,100,0.6)';
+            div.style.whiteSpace = 'nowrap';
+            div.style.fontFamily = 'sans-serif';
+            div.style.backdropFilter = 'blur(4px)';
+            
+            const label = new CSS2DObject(div);
+            label.position.set(0, size + 0.15, 0); // 在星星上方
+            starMesh.add(label);
+            
+            // 存储星星的数据，用于动画更新
+            userStars.push({
+                mesh: starMesh,
+                label: label,
+                radius: finalRadius,
+                angle: angle,
+                speed: speed,
+                size: size,
+                color: color
+            });
+            
+            // 控制台输出，方便调试
+            console.log(`✨ 添加了星星: ${starName} | 半径: ${finalRadius.toFixed(2)} | 速度: ${speed.toFixed(4)}`);
+        }
+        
+        // --- 在随机螺旋轨道上添加星星（用于预置一些基础星星，让场景一开始不空旷）---
+        function addInitialStars(count) {
+            for (let i = 0; i < count; i++) {
+                // 使用螺旋分布：半径随角度增加
+                const angle = Math.random() * Math.PI * 2;
+                const radius = 1.5 + Math.pow(Math.random(), 1.5) * 5.5; // 让星星更多分布在外围
+                const x = Math.cos(angle) * radius;
+                const z = Math.sin(angle) * radius;
+                addStarAtPosition(x, z);
+            }
+        }
+        
+        // --- 处理点击事件：获取鼠标在3D空间中的位置，并添加星星---
+        const raycaster = new THREE.Raycaster();
+        const planeZ = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0); // 平面 Y=0，用于计算交点
+        
+        window.addEventListener('click', (event) => {
+            // 计算鼠标位置归一化坐标 (-1 到 +1)
+            const mouse = new THREE.Vector2();
+            mouse.x = (event.clientX / renderer.domElement.clientWidth) * 2 - 1;
+            mouse.y = -(event.clientY / renderer.domElement.clientHeight) * 2 + 1;
+            
+            raycaster.setFromCamera(mouse, camera);
+            // 计算射线与平面 Y=0 的交点
+            const targetPoint = new THREE.Vector3();
+            if (raycaster.ray.intersectPlane(planeZ, targetPoint)) {
+                // 限制距离，不要太远也不要太近
+                let x = targetPoint.x;
+                let z = targetPoint.z;
+                const maxDist = 8.5;
+                const minDist = 0.8;
+                let dist = Math.sqrt(x*x + z*z);
+                if (dist > maxDist) {
+                    x = x / dist * maxDist;
+                    z = z / dist * maxDist;
+                } else if (dist < minDist) {
+                    x = x / dist * minDist;
+                    z = z / dist * minDist;
+                }
+                addStarAtPosition(x, z);
+            } else {
+                // 如果射线没打到平面（几乎不可能），就放在一个默认位置
+                addStarAtPosition( (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6 );
+            }
+        });
+        
+        // --- 添加一些背景粒子（星空效果）---
+        const starFieldGeometry = new THREE.BufferGeometry();
+        const starCount = 1200;
+        const starPositions = new Float32Array(starCount * 3);
+        for (let i = 0; i < starCount; i++) {
+            // 分布在较大范围内
+            starPositions[i*3] = (Math.random() - 0.5) * 200;
+            starPositions[i*3+1] = (Math.random() - 0.5) * 100;
+            starPositions[i*3+2] = (Math.random() - 0.5) * 80 - 40;
+        }
+        starFieldGeometry.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+        const starFieldMaterial = new THREE.PointsMaterial({ color: 0xffffff, size: 0.08, transparent: true, opacity: 0.6 });
+        const starField = new THREE.Points(starFieldGeometry, starFieldMaterial);
+        scene.add(starField);
+        
+        // 添加一个非常微弱的全局光晕效果（用简单的环境光晕）
+        // 也可以加一个简单的星系盘效果（粒子环）
+        const dustGeometry = new THREE.BufferGeometry();
+        const dustCount = 4000;
+        const dustPositions = new Float32Array(dustCount * 3);
+        for (let i = 0; i < dustCount; i++) {
+            const r = 1.2 + Math.random() * 6;
+            const theta = Math.random() * Math.PI * 2;
+            dustPositions[i*3] = Math.cos(theta) * r;
+            dustPositions[i*3+1] = (Math.random() - 0.5) * 0.5;
+            dustPositions[i*3+2] = Math.sin(theta) * r;
+        }
+        dustGeometry.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+        const dustMaterial = new THREE.PointsMaterial({ color: 0xffaa77, size: 0.03, transparent: true, opacity: 0.4 });
+        const dustRing = new THREE.Points(dustGeometry, dustMaterial);
+        scene.add(dustRing);
+        
+        // --- 初始化：添加一些初始星星，让星系不空旷---
+        addInitialStars(80);
+        
+        // --- 简单动画变量（用于旋转背景星尘，增强动感）---
+        let timeAcc = 0;
+        
+        // --- 动画循环：更新星星公转，渲染场景---
+        function animate() {
+            requestAnimationFrame(animate);
+            timeAcc += 0.008;
+            
+            // 让背景星尘和尘埃环缓慢自转
+            starField.rotation.y += 0.0005;
+            dustRing.rotation.y += 0.002;
+            dustRing.rotation.x = Math.sin(timeAcc * 0.2) * 0.1;
+            
+            // 太阳光晕脉动
+            const intensity = 0.6 + Math.sin(timeAcc * 2) * 0.1;
+            coreLight.intensity = intensity;
+            sunGlow.scale.setScalar(1 + Math.sin(timeAcc * 3) * 0.02);
+            
+            // 更新每一颗用户添加的星星：绕Y轴公转
+            for (let star of userStars) {
+                star.angle += star.speed;
+                const x = Math.cos(star.angle) * star.radius;
+                const z = Math.sin(star.angle) * star.radius;
+                star.mesh.position.set(x, 0, z);
+                // 让星星微微自转（可选）
+                star.mesh.rotation.y += 0.02;
+                star.mesh.rotation.x += 0.01;
+            }
+            
+            // 更新轨道控制
+            controls.update();
+            
+            // 渲染
+            renderer.render(scene, camera);
+            labelRenderer.render(scene, camera);
+        }
+        
+        animate();
+        
+        // 窗口适配
+        window.addEventListener('resize', onWindowResize, false);
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            labelRenderer.setSize(window.innerWidth, window.innerHeight);
+        }
+        
+        console.log('✅ 毕业星系已启动！点击画面添加你的星星～');
+    </script>
+</body>
+</html>
