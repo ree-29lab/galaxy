@@ -327,6 +327,7 @@
         controls.maxDistance = 45;
         controls.target.set(0, 0, 0);
 
+
         // ================= 三、星色：真实光谱里蓝白到橙红那几种 =================
         const WARM_COLORS = [0xffc98f, 0xffa863, 0xffe0b8, 0xfff0dc];
         const COOL_COLORS = [0x8fb0ff, 0x7fa2ff, 0xc6d6ff];
@@ -496,27 +497,179 @@
         scene.add(bulgeGlow);
         galaxyLayers.push(bulgeGlow);
 
-        // ================= 六、中心那颗恒星 =================
-        const sunGroup = new THREE.Group();
-        sunGroup.add(makeGlowSprite(0xffffff, 0.95, 1.0, false));
-        sunGroup.add(makeGlowSprite(0xfff0d0, 2.6, 0.5, false));
-        sunGroup.add(makeGlowSprite(0xffd8a0, 5.6, 0.13, false));
-        const sunSpikes = makeGlowSprite(0xffffff, 5.0, 0.42, true);
-        sunGroup.add(sunSpikes);
-        scene.add(sunGroup);
+        // ================= 六、恒星实体：真几何体 =================
+        // 星星不再是正对镜头的贴图。是一颗球：表面用 fbm 噪声跑等离子，
+        // 外面套两层真正的球壳当日冕，靠菲涅尔让边缘亮起来。
+        // 好处是绕视角看它有厚度、有遮挡、有透视——是"物体"，不是画上去的光斑。
+        const STAR_TIME = { value: 0 };   // 所有恒星共用同一个时间
 
-        function makeGlowSprite(colorHex, scale, opacity, useSpikes) {
-            const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-                map: useSpikes ? SPIKE_TEX : STAR_TEX,
-                color: colorHex,
-                transparent: true,
-                blending: THREE.AdditiveBlending,
-                depthWrite: false,
-                opacity: opacity
-            }));
-            sprite.scale.set(scale, scale, 1);
-            return sprite;
+        const NOISE_GLSL = `
+            float hash21(vec2 p) {
+                p = fract(p * vec2(123.34, 456.21));
+                p += dot(p, p + 45.32);
+                return fract(p.x * p.y);
+            }
+            float noise2(vec2 p) {
+                vec2 i = floor(p);
+                vec2 f = fract(p);
+                vec2 u = f * f * (3.0 - 2.0 * f);
+                float a = hash21(i);
+                float b = hash21(i + vec2(1.0, 0.0));
+                float c = hash21(i + vec2(0.0, 1.0));
+                float d = hash21(i + vec2(1.0, 1.0));
+                return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+            }
+            float fbm(vec2 p) {
+                float v = 0.0;
+                float amp = 0.5;
+                for (int i = 0; i < 5; i++) {
+                    v += amp * noise2(p);
+                    p *= 2.03;
+                    amp *= 0.5;
+                }
+                return v;
+            }
+        `;
+
+        const PHOTOSPHERE_VERT = `
+            varying vec2 vUv;
+            varying vec3 vNormalV;
+            varying vec3 vViewDir;
+            void main() {
+                vUv = uv;
+                vNormalV = normalize(normalMatrix * normal);
+                vec4 mv = modelViewMatrix * vec4(position, 1.0);
+                vViewDir = normalize(-mv.xyz);
+                gl_Position = projectionMatrix * mv;
+            }
+        `;
+
+        const PHOTOSPHERE_FRAG = `
+            uniform vec3 uColor;
+            uniform vec3 uHot;
+            uniform float uTime;
+            uniform float uSeed;
+            varying vec2 vUv;
+            varying vec3 vNormalV;
+            varying vec3 vViewDir;
+            ${NOISE_GLSL}
+            void main() {
+                vec2 p = vUv * vec2(9.0, 5.0) + vec2(uSeed * 13.0, uSeed * 7.0);
+                float t = uTime * 0.045;
+                float big = fbm(p + vec2(t, -t * 0.7));
+                float fine = fbm(p * 2.7 - vec2(t * 1.8, t * 1.2));
+                float plasma = smoothstep(0.18, 0.9, big * 0.85 + fine * 0.5);
+
+                // 临边昏暗：正对视线处最亮、边缘略暗，真实恒星就是这样
+                float limb = pow(max(dot(normalize(vNormalV), normalize(vViewDir)), 0.0), 0.5);
+
+                // 暗的是深色的星体本色，亮的是接近白热的等离子——不留灰色
+                vec3 col = mix(uColor * 0.95, uHot, pow(plasma, 0.85));
+                col *= mix(0.9, 1.05, limb);
+                col += uHot * pow(limb, 3.0) * 0.12;
+                gl_FragColor = vec4(col, 1.0);
+            }
+        `;
+
+        const CORONA_VERT = `
+            varying vec3 vObjPos;
+            void main() {
+                vObjPos = position;
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+        `;
+
+        // 自发光的气体不该是"边缘最亮"（那是反光的规律）。真正的日冕是
+        // 中心最亮、随离星心的距离平滑变暗。所以这里算的是：视线到星心的
+        // 最短距离 d，亮度 ∝ (1 - d/R)^power，到 R 处羽化到 0。
+        const CORONA_FRAG = `
+            uniform vec3 uColor;
+            uniform vec3 uCamObj;     // 相机在星体局部坐标里的位置，逐帧更新
+            uniform float uRadius;    // 这层壳的半径
+            uniform float uInner;     // 星体半径：光在星面之前不叠加，别糊住表面
+            uniform float uPower;
+            uniform float uStrength;
+            varying vec3 vObjPos;
+            void main() {
+                vec3 ray = normalize(vObjPos - uCamObj);
+                float t = -dot(uCamObj, ray);
+                vec3 closest = uCamObj + ray * t;
+                float d = length(closest);
+                float falloff = 1.0 - smoothstep(0.0, uRadius, d);
+                // 星面正前方压掉，光晕从边缘外开始——真实日冕也是贴着边缘最亮
+                float front = smoothstep(uInner * 0.98, uInner * 1.9, d);
+                gl_FragColor = vec4(uColor, pow(falloff, uPower) * uStrength * front);
+            }
+        `;
+
+        function temperatureColors(colorHex) {
+            const base = new THREE.Color(colorHex);
+            return {
+                base: base.clone().multiplyScalar(0.92),
+                hot: base.clone().lerp(new THREE.Color(0xffffff), 0.72),
+                glow: base.clone().lerp(new THREE.Color(0xffffff), 0.16)
+            };
         }
+
+        function makeCoronaShell(radius, color, power, strength, segments, innerRadius) {
+            const shell = new THREE.Mesh(
+                new THREE.SphereGeometry(radius, segments, Math.round(segments * 0.7)),
+                new THREE.ShaderMaterial({
+                    uniforms: {
+                        uColor: { value: color },
+                        uCamObj: { value: new THREE.Vector3() },
+                        uRadius: { value: radius },
+                        uInner: { value: innerRadius || radius * 0.35 },
+                        uPower: { value: power },
+                        uStrength: { value: strength }
+                    },
+                    vertexShader: CORONA_VERT,
+                    fragmentShader: CORONA_FRAG,
+                    transparent: true,
+                    blending: THREE.AdditiveBlending,
+                    depthWrite: false,
+                    side: THREE.FrontSide
+                })
+            );
+            shell.raycast = () => {};
+            return shell;
+        }
+
+        // 一颗实体恒星：光球 + 色球 + 内日冕 + 外日冕
+        function createStarBody(radius, colorHex) {
+            const colors = temperatureColors(colorHex);
+            const body = new THREE.Group();
+
+            const photosphere = new THREE.Mesh(
+                new THREE.SphereGeometry(radius, 48, 32),
+                new THREE.ShaderMaterial({
+                    uniforms: {
+                        uColor: { value: colors.base },
+                        uHot: { value: colors.hot },
+                        uTime: STAR_TIME,
+                        uSeed: { value: Math.random() * 40 }
+                    },
+                    vertexShader: PHOTOSPHERE_VERT,
+                    fragmentShader: PHOTOSPHERE_FRAG
+                })
+            );
+            body.add(photosphere);
+            // 两层日冕：贴近表面的一层热光 + 外面那层稀薄的。半径就是可见光晕的范围。
+            const corona = makeCoronaShell(radius * 2.0, colors.glow, 2.9, 0.5, 32, radius);
+            const outerCorona = makeCoronaShell(radius * 5.2, colors.glow, 3.0, 0.11, 24, radius);
+            body.add(corona, outerCorona);
+
+            body.userData.photosphere = photosphere;
+            body.userData.corona = corona;
+            body.userData.outerCorona = outerCorona;
+            return body;
+        }
+
+        // 中心那颗恒星
+        const sunGroup = new THREE.Group();
+        const sunBody = createStarBody(0.32, 0xfff1d6);
+        sunGroup.add(sunBody);
+        scene.add(sunGroup);
 
         // ================= 七、深空背景：远景星海 + 星云 =================
         function buildSkyLayer(options) {
@@ -600,20 +753,16 @@
             const group = new THREE.Group();
             group.position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
 
-            // 星核（小、亮）＋ 两层光晕（大、淡），叠起来才像"在发光"
-            const core = makeGlowSprite(options.color, size, 0.9, magnitude > 0.85);
-            const haloOpacity = 0.22 + magnitude * 0.24;
-            const halo = makeGlowSprite(options.color, size * 2.6, haloOpacity, false);
-            const bloom = makeGlowSprite(options.color, size * 6.5, 0.05 + magnitude * 0.06, false);
-            halo.raycast = () => {};
-            bloom.raycast = () => {};
-            group.add(core, halo, bloom);
+            // 真球体 + 真日冕壳，不是贴图
+            const body = createStarBody(size * 0.42, options.color);
+            group.add(body);
 
             const star = {
                 group: group,
-                core: core,
-                halo: halo,
-                haloOpacity: haloOpacity,
+                body: body,
+                photosphere: body.userData.photosphere,
+                corona: body.userData.corona,
+                coronaStrength: 0.5 + magnitude * 0.35,
                 radius: radius,
                 angle: angle,
                 speed: options.speed,
@@ -625,7 +774,7 @@
                 phase: Math.random() * Math.PI * 2,
                 flicker: 0.04 + Math.random() * 0.08
             };
-            core.userData.star = star;
+            star.photosphere.userData.star = star;
 
             // 名字标签只挂给留下名字的星
             const div = document.createElement('div');
@@ -643,9 +792,12 @@
 
             scene.add(group);
             userStars.push(star);
-            pickables.push(core);
+            pickables.push(star.photosphere);
             return star;
         }
+
+        // 学生留下的星偏暖白，像真正的"点亮一颗"
+        const STUDENT_COLORS = [0xfff6e8, 0xffe9c9, 0xfff0d8, 0xe9f0ff, 0xffdcb0];
 
         // 学生留下的星：亮一档、有名字、存盘
         function addStudentStar(x, z, name, message) {
@@ -657,7 +809,7 @@
                 message: message,
                 size: 0.26 + Math.random() * 0.12,
                 speed: 0.003 + Math.random() * 0.01,
-                color: colorForRadius(radius),
+                color: STUDENT_COLORS[Math.floor(Math.random() * STUDENT_COLORS.length)],
                 brightness: 0.95,
                 saved: true
             });
@@ -823,6 +975,15 @@
 
         let timeAcc = 0;
 
+        const SUN_CENTER = new THREE.Vector3(0, 0, 0);
+        const camObjTmp = new THREE.Vector3();
+
+        function updateCoronaCamera(body, center) {
+            camObjTmp.copy(camera.position).sub(center);
+            body.userData.corona.material.uniforms.uCamObj.value.copy(camObjTmp);
+            body.userData.outerCorona.material.uniforms.uCamObj.value.copy(camObjTmp);
+        }
+
         function animate() {
             requestAnimationFrame(animate);
             timeAcc += 0.006;
@@ -835,9 +996,18 @@
                 layer.rotation.y += 0.00006;
             }
 
+            // 等离子表面的流动
+            STAR_TIME.value = timeAcc * 9;
+
+            // 日冕的亮度分布依赖相机位置，逐帧更新（星体没有旋转和缩放，直接减中心即可）
+            updateCoronaCamera(sunBody, SUN_CENTER);
+            for (const star of userStars) {
+                updateCoronaCamera(star.body, star.group.position);
+            }
+
             // 恒星的呼吸
-            sunGroup.scale.setScalar(1 + Math.sin(timeAcc * 2.2) * 0.035);
-            sunSpikes.material.opacity = 0.36 + Math.sin(timeAcc * 1.6) * 0.09;
+            sunGroup.scale.setScalar(1 + Math.sin(timeAcc * 2.2) * 0.03);
+            sunBody.userData.corona.material.uniforms.uStrength.value = 0.52 + Math.sin(timeAcc * 1.6) * 0.08;
             bulgeGlow.material.opacity = 0.21 + Math.sin(timeAcc * 0.9) * 0.02;
 
             // 学生留下的星公转 + 轻微闪烁
@@ -849,7 +1019,7 @@
                     Math.sin(star.angle) * star.radius
                 );
                 const flicker = 1 - star.flicker + Math.sin(timeAcc * 3.4 + star.phase) * star.flicker;
-                star.halo.material.opacity = star.haloOpacity * flicker;
+                star.corona.material.uniforms.uStrength.value = star.coronaStrength * flicker;
             }
 
             controls.update();

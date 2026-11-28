@@ -16,8 +16,16 @@ Everything is generated in code; there are no image files.
 
 - **The galaxy** is a two-arm logarithmic spiral of about 7,400 stars, drawn as five batched `Points` layers, with a warm bulge, diffuse haze along the arms and pink/blue knots standing in for ionised hydrogen regions.
 - **Star colour follows spectral class**: warm orange near the core, blue-white out in the arms, with a power-law brightness spread so most stars are faint.
-- **Every glow is a canvas texture**: a hard bright core with a fast falloff, and six-spike diffraction on the brightest few — the look a telescope gives a bright star.
 - **The sky** behind it is four further `Points` layers plus a few very faint nebula sprites, so the black is not empty.
+- **The brightest grains get six-spike diffraction** from a canvas texture — what a telescope does to a bright star.
+
+## The star bodies
+
+The central star and every visitor star are real geometry, not billboards: five meshes each.
+
+- **Photosphere** — a sphere with a fragment shader that runs fbm noise over its surface, so it has moving plasma, granulation and limb darkening. Orbiting around one shows a surface, not a decal.
+- **Corona** — two larger spheres with an additive shader. Brightness is computed from the distance between the view ray and the star's centre, so the glow is centred on the star and fades outward, and is suppressed in front of the photosphere so the surface stays visible. Because it lives in 3D, it occludes and parallaxes correctly.
+- **No post-processing.** An `UnrealBloomPass` pass was tried and removed: in r128 the composer bypasses the renderer's sRGB output and lifts the whole background to a grey haze.
 
 ## Files
 
